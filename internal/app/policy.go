@@ -75,7 +75,7 @@ var clientFields = map[string][]string{
 	"organizations": {"domain", "industry", "email", "phone", "status"},
 	"locations":     {"address", "city", "region", "postal", "country", "timezone"},
 	"contacts":      {"email", "phone", "title", "department", "locationId"},
-	"assets":        {"category", "os", "manufacturer", "model", "serial", "ip", "mac", "status", "owner", "locationId", "rackId", "rackStart", "rackUnits", "purchaseDate", "cost", "expires", "templateId", "hostId"},
+	"assets":        {"category", "os", "manufacturer", "model", "serial", "ip", "mac", "status", "owner", "locationId", "rackId", "rackStart", "rackUnits", "purchaseDate", "cost", "expires", "templateId", "hostId", "uplinkAssetId", "uplinkPort"},
 	"passwords":     {"username", "password", "url", "totpSeed", "expires"},
 	"networks":      {"cidr", "vlan", "gateway", "dns", "locationId", "purpose"},
 	"addresses":     {"networkId", "address", "assetId", "hostname", "mac", "status"},
@@ -116,6 +116,21 @@ func fromClient(kind string, input M, existing M) M {
 	// queue (it can never approve anything), so it is accepted.
 	if existing == nil && kind == "assets" && input["autoDiscovered"] == true {
 		out["autoDiscovered"] = true
+	}
+	// A "Connected to" link chosen by a person is marked Manual so automatic
+	// sweeps never overwrite it; clearing it hands the device back to them.
+	if kind == "assets" {
+		if _, sent := input["uplinkAssetId"]; sent && (S(input, "uplinkAssetId") != S(existing, "uplinkAssetId") || S(input, "uplinkPort") != S(existing, "uplinkPort")) {
+			for _, k := range []string{"uplinkSource", "uplinkKind", "uplinkBand", "uplinkSSID", "uplinkSignal", "uplinkSeen"} {
+				delete(out, k)
+			}
+			if S(input, "uplinkAssetId") == "" {
+				delete(out, "uplinkAssetId")
+				delete(out, "uplinkPort")
+			} else {
+				out["uplinkSource"] = "Manual"
+			}
+		}
 	}
 	if custom, ok := out["customFields"].(map[string]any); ok {
 		clean := M{}

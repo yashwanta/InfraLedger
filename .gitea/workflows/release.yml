@@ -1,0 +1,70 @@
+name: release
+# Builds and publishes a Gitea release when a tag vX.Y.Z is pushed (release workflow ADR in docs/adr).
+# Same file in every Trinetra repo; the app-specific build is scripts/release-build.sh.
+#  - The tag must point at a commit already on main, and CHANGELOG's newest
+#    section must be X.Y.Z, so only reviewed, merged code is released.
+#  - All CI gates run again before anything is built or published.
+#  - Token: Gitea's per-run Actions token only (no stored token). It can write to
+#    this repository only and expires when the job ends.
+#  - RELEASE_SEED_KEY (organisation secret) is passed only to the build step,
+#    never echoed; Gitea masks it, and the derived seed is masked before use.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write # create the release and upload its files
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      # Actions are pinned to full commit SHAs (same as ci.yml).
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { fetch-depth: 0 }
+      - name: Check tag, CHANGELOG and main
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "tag $tag is not vX.Y.Z"; exit 1; }
+          ver="${tag#v}"
+          top=$(sed -n 's/^## \([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' CHANGELOG.md | head -n1)
+          [ "$ver" = "$top" ] || { echo "tag $tag but newest CHANGELOG section is $top"; exit 1; }
+          git fetch -q origin main
+          git merge-base --is-ancestor HEAD origin/main || { echo "$tag is not on main; only merged code is released"; exit 1; }
+          [ -f scripts/release-build.sh ] || { echo "scripts/release-build.sh missing"; exit 1; }
+          echo "VERSION=$ver" >> "$GITHUB_ENV"
+      - name: Go version (go.mod toolchain line, else tools/go.mod)
+        run: |
+          v=$(sed -n 's/^toolchain go//p' go.mod 2>/dev/null || true)
+          [ -n "$v" ] || v=$(sed -n 's/^toolchain go//p' tools/go.mod)
+          [ -n "$v" ] || v=$(sed -n 's/^go //p' tools/go.mod)
+          echo "GO_VERSION=$v" >> "$GITHUB_ENV"
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with: { go-version: '${{ env.GO_VERSION }}' }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        if: hashFiles('web/package.json') != ''
+        with: { node-version: '22' }
+      - name: Security gates (build, tests, lint, SCA, SAST, secrets, IaC, SBOM)
+        run: bash scripts/ci.sh all
+      - name: Release build (seed from RELEASE_SEED_KEY, masked, never printed)
+        env:
+          RELEASE_SEED_KEY: ${{ secrets.RELEASE_SEED_KEY }}
+        run: |
+          set -euo pipefail
+          seed=$(go -C tools run ./releaseseed "${GITHUB_REPOSITORY#*/}" "$VERSION")
+          echo "::add-mask::$seed"
+          unset RELEASE_SEED_KEY
+          SEED="$seed" bash scripts/release-build.sh
+      - name: Publish the Gitea release
+        env:
+          GITEA_TOKEN: ${{ secrets.GITEA_TOKEN }}
+          GITEA_API: ${{ github.server_url }}/api/v1/repos/${{ github.repository }}
+        run: |
+          command -v jq >/dev/null || { apt-get update -qq && apt-get install -y -qq jq >/dev/null; }
+          bash scripts/publish-release.sh
