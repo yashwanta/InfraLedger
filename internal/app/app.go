@@ -149,6 +149,11 @@ func New(config Config) (*App, error) {
 		}
 	}
 
+	if migrationErr := migrateTokenKinds(db); migrationErr != nil {
+		db.Close()
+		return nil, migrationErr
+	}
+
 	// Reclassify only collector-created process/port observations; keep IDs and links.
 	if _, migrationErr := db.Exec(`UPDATE records SET type='services' WHERE type='applications' AND json_extract(data,'$.collectorId') IS NOT NULL AND (json_extract(data,'$.sourceKey') LIKE 'app:%' OR json_extract(data,'$.sourceKey') LIKE 'service:%')`); migrationErr != nil {
 		db.Close()
@@ -390,11 +395,18 @@ func (a *App) route(req *http.Request, b M) result {
 	}
 	a.enforceMFA(u, path, method)
 	if isAPI {
-		if mutating {
-			fail(403, "API tokens are read-only")
-		}
-		if path != "/api/export" && path != "/api/records" && !(strings.HasPrefix(path, "/api/records/") && strings.Count(path, "/") == 3) {
-			fail(403, "API tokens may only read documentation records and exports")
+		if tok := a.apiToken(req); S(tok, "kind") == tokenKindDocs {
+			if res, handled := a.docsWriterRoute(req, u, tok, path, method, b); handled {
+				return res
+			}
+			// Not handled: only GET /api/context, served by the normal router below.
+		} else {
+			if mutating {
+				fail(403, "API tokens are read-only")
+			}
+			if path != "/api/export" && path != "/api/records" && !(strings.HasPrefix(path, "/api/records/") && strings.Count(path, "/") == 3) {
+				fail(403, "API tokens may only read documentation records and exports")
+			}
 		}
 	}
 	if path == "/api/settings/security" {
@@ -620,16 +632,23 @@ func (a *App) route(req *http.Request, b M) result {
 			requirePage(u, "api-access", "edit")
 		}
 		if method == "GET" {
-			return out(200, a.q("SELECT id,name,created,expires FROM api_tokens WHERE user_id=?", S(u, "id")))
+			return out(200, a.q("SELECT id,name,created,expires,kind FROM api_tokens WHERE user_id=?", S(u, "id")))
 		}
 		if method == "POST" {
 			if strings.TrimSpace(S(b, "name")) == "" {
 				fail(400, "Token name is required")
 			}
-			rawToken, tid, expires := "tri_"+token(32), id(), time.Now().Add(30*24*time.Hour).UnixMilli()
-			a.run("INSERT INTO api_tokens VALUES(?,?,?,?,?,?)", tid, digest(rawToken), S(u, "id"), S(b, "name"), timestamp(), expires)
-			a.audit(u, "api_token_created", tid, "")
-			return out(201, M{"id": tid, "token": rawToken, "expires": expires})
+			kind, ttl := tokenKindRead, 30*24*time.Hour
+			if S(b, "kind") == tokenKindDocs {
+				requireAdmin(u)
+				kind, ttl = tokenKindDocs, docsWriterTokenTTL
+			} else if S(b, "kind") != "" && S(b, "kind") != tokenKindRead {
+				fail(400, "Unknown token kind")
+			}
+			rawToken, tid, expires := "tri_"+token(32), id(), time.Now().Add(ttl).UnixMilli()
+			a.run("INSERT INTO api_tokens(id,hash,user_id,name,created,expires,kind) VALUES(?,?,?,?,?,?,?)", tid, digest(rawToken), S(u, "id"), S(b, "name"), timestamp(), expires, kind)
+			a.audit(u, "api_token_created", tid, kind)
+			return out(201, M{"id": tid, "token": rawToken, "expires": expires, "kind": kind})
 		}
 	}
 	if strings.HasPrefix(path, "/api/tokens/") && method == "DELETE" {

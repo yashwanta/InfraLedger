@@ -21,6 +21,9 @@ func (a *App) recordRoute(req *http.Request, u, r M, action string, b M) result 
 		}
 		return out(200, outRecord)
 	}
+	if action == "approve" && method == "POST" && contains(docsWriterTypes, kind) {
+		return a.approveDraft(u, r)
+	}
 	if action == "approve" && method == "POST" {
 		if kind != "assets" {
 			fail(400, "Only discovered devices require inventory approval")

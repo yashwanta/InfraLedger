@@ -14,3 +14,7 @@ test('approved guests wait for their pending virtualization parent',()=>{
 test('existing inventory without an approval flag remains visible',()=>{
  const records=[{id:'legacy',type:'assets'},{id:'manual',type:'assets',approvalStatus:'Approved'}];assert.equal(inventoryRecords(records).length,2);
 });
+test('docs writer drafts stay out of normal lists until approved',()=>{
+ const records=[{id:'draft',type:'articles',docReview:'Pending'},{id:'approved',type:'articles',docReview:'Approved'},{id:'manual',type:'procedures'}];
+ assert.deepEqual(inventoryRecords(records).map(r=>r.id),['approved','manual']);
+});
