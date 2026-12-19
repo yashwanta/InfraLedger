@@ -545,10 +545,11 @@ func (a *App) observedUpdate(u, r, input M) M {
 	delete(d, "version")
 	before := decode(S(r, "data"))
 	compare := clone(d)
-	delete(before, "lastSeen")
-	delete(before, "uptimeSeconds")
-	delete(compare, "lastSeen")
-	delete(compare, "uptimeSeconds")
+	// Readings that change on every sweep are saved without a new version.
+	for _, k := range []string{"lastSeen", "uptimeSeconds", "uplinkSeen", "uplinkSignal"} {
+		delete(before, k)
+		delete(compare, k)
+	}
 	if J(before) == J(compare) {
 		a.run("UPDATE records SET data=?,updated=? WHERE id=?", J(d), timestamp(), S(r, "id"))
 		return a.safe(a.get("SELECT * FROM records WHERE id=?", S(r, "id")))

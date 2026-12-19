@@ -12,20 +12,20 @@ import {NODE_H,NODE_W} from './DiagramGraph';
 // indented columns, wrapped so the drawing keeps a canvas-friendly shape.
 
 export const AUTO_DIAGRAM_NAME='Network topology (auto)';
-const MAX_NODES=150,WIDTH=1800,HEIGHT=1200,LEVEL=NODE_H+64,ROW=NODE_H+18,INDENT=40,GAP=28,LABEL_SPACE=70,VIEW_W=1600,VIEW_H=900;
+const MAX_NODES=150,WIDTH=1800,HEIGHT=1200,LEVEL=NODE_H+64,ROW=NODE_H+18,INDENT=40,GAP=28,LABEL_SPACE=0,VIEW_W=1600,VIEW_H=900;
 
-interface TreeLike {id:string;kind:string;label:string;sub?:string;port?:string;category?:string;recordId?:string;children:TreeLike[];count?:number}
+interface TreeLike {wireless?:boolean;id:string;kind:string;label:string;sub?:string;port?:string;category?:string;recordId?:string;children:TreeLike[];count?:number}
 
-const CATEGORY_KINDS:Record<string,string>={Router:'firewall',Firewall:'firewall',Switch:'switch','Access point':'switch','Network device':'switch',Server:'server',Storage:'server','Virtual machine':'server',Container:'server',UPS:'server',Laptop:'workstation',Desktop:'workstation',Workstation:'workstation',Computer:'workstation',Printer:'printer',Camera:'camera','Phone / tablet':'phone','TV / media device':'media','IoT device':'iot'};
+const CATEGORY_KINDS:Record<string,string>={Router:'firewall',Firewall:'firewall',Switch:'switch','Access point':'ap','Network device':'switch',Server:'server',Storage:'server','Virtual machine':'server',Container:'server',UPS:'server',Laptop:'workstation',Desktop:'workstation',Workstation:'workstation',Computer:'workstation',Printer:'printer',Camera:'camera','Phone / tablet':'phone','TV / media device':'media','IoT device':'iot'};
 const kindFor=(n:TreeLike)=>n.kind==='subnet'?'cloud':n.kind==='gateway'?'firewall':CATEGORY_KINDS[n.category||'']||'device';
 
 export function buildAutoDiagram(records:Item[],orgId:string):{nodes:DiagramNode[];edges:DiagramEdge[]}{
  const [org]=buildNetworkTree(records,[],orgId) as TreeLike[];
  const nodes:DiagramNode[]=[],edges:DiagramEdge[]=[];
- const add=(n:{id:string;label:string;kind:string;assetId?:string},_depth:number,parent?:string,label=''):boolean=>{
+ const add=(n:{id:string;label:string;kind:string;assetId?:string},_depth:number,parent?:string,label='',wireless=false):boolean=>{
   if(nodes.length>=MAX_NODES)return false;
   nodes.push({...n,x:0,y:0});
-  if(parent)edges.push({from:parent,to:n.id,label});
+  if(parent)edges.push({from:parent,to:n.id,label,...(wireless?{style:'wireless' as const}:{})});
   return true;
  };
  const internet=records.find(r=>r.type==='assets'&&r.orgId===orgId&&r.internetNode);
@@ -35,7 +35,7 @@ export function buildAutoDiagram(records:Item[],orgId:string):{nodes:DiagramNode
  const walk=(n:TreeLike,depth:number,parent?:string)=>{
   const id='n'+nodes.length;
   const label=(n.kind==='subnet'?n.label:n.kind==='gateway'&&!n.recordId?(/\d+\.\d+\.\d+\.\d+/.exec(n.label)?.[0]||n.label):n.count!==undefined?`${n.label} (${n.count})`:n.label).slice(0,100);
-  if(!add({id,label,kind:kindFor(n),assetId:n.kind==='device'||n.kind==='gateway'?n.recordId:undefined},depth,parent,(n.port||'').slice(0,60)))return;
+  if(!add({id,label,kind:kindFor(n),assetId:n.kind==='device'||n.kind==='gateway'?n.recordId:undefined},depth,parent,(n.port||'').replace(/^Wi-?Fi · ([\d.]+) GHz/,'Wi-Fi $1G').slice(0,24),Boolean(n.wireless)))return;
   const leaves=n.children.filter(c=>c.kind==='device'&&!c.children.length);
   const branches=n.children.filter(c=>!leaves.includes(c));
   for(const c of branches){

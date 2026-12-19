@@ -14,6 +14,7 @@ const ICONS:Record<string,string>={
  cloud:'M7 18h10a4 4 0 0 0 .6-7.95A6 6 0 0 0 6.1 9.2 4.5 4.5 0 0 0 7 18z',
  firewall:'M3 5h18v14H3zM3 9.7h18M3 14.3h18M9 5v4.7M15 5v4.7M6 9.7v4.6M12 9.7v4.6M18 9.7v4.6M9 14.3V19M15 14.3V19',
  switch:'M3 7h18v10H3zM7 11h.01M10 11h.01M13 11h.01M16 11h.01M7 14h10',
+ ap:'M12 19h.01M8.5 15.5a5 5 0 0 1 7 0M5.2 12.2a9.6 9.6 0 0 1 13.6 0M2 8.8a14 14 0 0 1 20 0',
  server:'M4 4h16v6H4zM4 14h16v6H4zM8 7h.01M8 17h.01M12 7h4M12 17h4',
  workstation:'M3 4h18v12H3zM8 20h8M12 16v4',
  service:'M12 3l8 4.5v9L12 21l-8-4.5v-9zM12 12l8-4.5M12 12v9M12 12 4 7.5',
@@ -26,7 +27,7 @@ const ICONS:Record<string,string>={
  device:'M7 7h10v10H7zM10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4',
 };
 const KINDS:Record<string,{label:string;tone:string}>={
- cloud:{label:'Network',tone:'net'},firewall:{label:'Gateway / firewall',tone:'gw'},switch:{label:'Switch',tone:'sw'},
+ cloud:{label:'Network',tone:'net'},firewall:{label:'Gateway / firewall',tone:'gw'},switch:{label:'Switch',tone:'sw'},ap:{label:'Access point',tone:'ap'},
  server:{label:'Server',tone:'srv'},workstation:{label:'Workstation',tone:'ws'},service:{label:'Service',tone:'svc'},
  port:{label:'Port',tone:'sw'},printer:{label:'Printer',tone:'svc'},camera:{label:'Camera',tone:'iot'},
  phone:{label:'Phone / tablet',tone:'ws'},media:{label:'TV / media',tone:'iot'},iot:{label:'IoT device',tone:'iot'},device:{label:'Device',tone:'dev'},
@@ -36,7 +37,7 @@ const PLURALS:Record<string,string>={applications:'Application',services:'Servic
 /** Maps a node kind (a diagram kind or an asset category) to an icon, tone and readable label. */
 export function kindInfo(kind:string){
  const k=(kind||'device').toLowerCase();
- const icon=ICONS[k]?k:/firewall|router|gateway/.test(k)?'firewall':/switch|access point|network device/.test(k)?'switch':/server|virtual|container|storage|ups/.test(k)?'server':/laptop|desktop|workstation|computer/.test(k)?'workstation':/applications|services/.test(k)?'service':k==='networks'?'cloud':k==='ports'?'port':/printer/.test(k)?'printer':/camera/.test(k)?'camera':/phone|tablet/.test(k)?'phone':/tv|media/.test(k)?'media':/iot/.test(k)?'iot':'device';
+ const icon=ICONS[k]?k:/firewall|router|gateway/.test(k)?'firewall':/access point|wireless|wi-?fi|mesh/.test(k)?'ap':/switch|network device/.test(k)?'switch':/server|virtual|container|storage|ups/.test(k)?'server':/laptop|desktop|workstation|computer/.test(k)?'workstation':/applications|services/.test(k)?'service':k==='networks'?'cloud':k==='ports'?'port':/printer/.test(k)?'printer':/camera/.test(k)?'camera':/phone|tablet/.test(k)?'phone':/tv|media/.test(k)?'media':/iot/.test(k)?'iot':'device';
  const label=KINDS[k]?.label||PLURALS[k]||(kind?kind.charAt(0).toUpperCase()+kind.slice(1):'Device');
  return {icon,label,tone:KINDS[icon].tone};
 }
@@ -52,13 +53,13 @@ export function route(a:DiagramNode,b:DiagramNode,flow:'auto'|'right'='auto',hin
  if(hint==='list'&&b.y>=a.y+H+8&&b.x>=a.x+28){
   const sx=a.x+20,rx=b.x-20,my=b.y+H/2,by=a.y+H+14,x0=rx<=sx+1?sx:rx;
   const head=x0===sx?`M${sx} ${a.y+H}`:`M${sx} ${a.y+H}V${by}H${rx}`;
-  return {d:`${head}V${my-6}Q${x0} ${my} ${x0+6} ${my}H${b.x}`,lx:b.x+W+6,ly:my+4,anchor:'start'};
+  return {d:`${head}V${my-6}Q${x0} ${my} ${x0+6} ${my}H${b.x}`,lx:b.x+4,ly:b.y-5,anchor:'start'};
  }
  if(flow==='auto'){
   // Indented list under the parent: rail down from the parent's left side.
   if(b.y>=a.y+H+8&&b.x>a.x+8&&b.x<a.x+W/2){
    const rx=a.x+20,my=b.y+H/2;
-   return {d:`M${rx} ${a.y+H}V${my-6}Q${rx} ${my} ${rx+6} ${my}H${b.x}`,lx:b.x+W+6,ly:my+4,anchor:'start'};
+   return {d:`M${rx} ${a.y+H}V${my-6}Q${rx} ${my} ${rx+6} ${my}H${b.x}`,lx:b.x+4,ly:b.y-5,anchor:'start'};
   }
   const down=b.y>=a.y+H+16,up=a.y>=b.y+H+16;
   if(down||up){
@@ -130,7 +131,7 @@ export function Graph({nodes,edges,selected,onSelect,onMove,onOpen,labels=true,c
    }} onPointerUp={end} onPointerCancel={end}>
    <defs><marker id="edge-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path className="edge-arrow" d="M0 0 10 5 0 10z" fill="#9a9ea9"/></marker></defs>
    <g className="edges">{edges.map((edge,i)=>{const a=byId.get(edge.from),b=byId.get(edge.to);if(!a||!b)return null;const r=route(a,b,flow,edge.route);const active=Boolean(selected&&(edge.from===selected||edge.to===selected));
-    return <g key={i} className={'edge'+(active?' active':'')}><path d={r.d} fill="none" stroke={active?'#c3182f':'#b4b8c2'} strokeWidth={active?2.2:1.5} strokeLinejoin="round" markerEnd="url(#edge-arrow)"/>{labels&&edge.label&&<text x={r.lx} y={r.ly} textAnchor={r.anchor} fill="#6b707c" fontFamily="Segoe UI,sans-serif" fontSize="10">{clip(edge.label,28)}</text>}</g>})}</g>
+    return <g key={i} className={'edge'+(active?' active':'')}><path d={r.d} fill="none" stroke={active?'#c3182f':'#b4b8c2'} strokeWidth={active?2.2:1.5} strokeDasharray={edge.style==='wireless'?'5 4':undefined} strokeLinejoin="round" markerEnd="url(#edge-arrow)"/>{labels&&edge.label&&<text x={r.lx} y={r.ly} textAnchor={r.anchor} fill="#6b707c" fontFamily="Segoe UI,sans-serif" fontSize="10">{clip(edge.label,28)}</text>}</g>})}</g>
    {nodes.map(n=>{const info=kindInfo(n.kind);return <g className={'node'+(n.id===selected?' selected':'')} key={n.id} transform={`translate(${n.x},${n.y})`} role="button" tabIndex={0} aria-label={'Select '+n.label}
     onPointerDown={e=>{onSelect?.(n.id);if(onMove){const p=point(e);drag.current={id:n.id,dx:p.x-n.x,dy:p.y-n.y};setView(current);svg.current?.setPointerCapture(e.pointerId);e.preventDefault()}}}
     onDoubleClick={()=>onOpen?.(n.assetId||n.id)} onKeyDown={e=>{if(e.key==='Enter')onSelect?.(n.id)}}>

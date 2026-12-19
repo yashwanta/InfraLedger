@@ -332,6 +332,15 @@ func (a *App) validate(u M, kind string, input M, recordID string) M {
 			}
 		}
 	case "assets":
+		if S(d, "uplinkAssetId") != "" {
+			if S(d, "uplinkAssetId") == recordID {
+				fail(400, "A device cannot be connected to itself")
+			}
+			a.sameOrg(S(d, "uplinkAssetId"), org, "assets")
+			if len(S(d, "uplinkPort")) > 120 {
+				fail(400, "Port or network name is too long")
+			}
+		}
 		if S(d, "hostId") != "" {
 			if S(d, "hostId") == recordID {
 				fail(400, "A device cannot host itself")

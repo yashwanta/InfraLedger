@@ -177,6 +177,7 @@ func New(config Config) (*App, error) {
 	a.startProxmox()
 	a.startRemoteInventory()
 	a.startSNMPSweeps()
+	a.startClientSweeps()
 	return a, nil
 }
 func (a *App) Close() error {

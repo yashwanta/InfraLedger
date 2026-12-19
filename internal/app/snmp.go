@@ -351,6 +351,11 @@ const (
 	oidLldpPortID    = ".1.0.8802.1.1.2.1.4.1.1.7"
 	oidLldpSysName   = ".1.0.8802.1.1.2.1.4.1.1.9"
 	oidLldpManAddr   = ".1.0.8802.1.1.2.1.4.2.1.3"
+	// Cisco VTP VLAN state and CDP neighbor cache.
+	oidCiscoVlanState = ".1.3.6.1.4.1.9.9.46.1.3.1.1.2"
+	oidCdpAddress     = ".1.3.6.1.4.1.9.9.23.1.2.1.1.4"
+	oidCdpDeviceID    = ".1.3.6.1.4.1.9.9.23.1.2.1.1.6"
+	oidCdpDevicePort  = ".1.3.6.1.4.1.9.9.23.1.2.1.1.7"
 )
 
 var errWalkLimit = errors.New("walk limit reached")
@@ -394,9 +399,9 @@ func pollSNMP(ctx context.Context, ip string, c snmpCredential) (*snmpDevice, er
 	if d.SysDescr == "" && d.SysName == "" && d.SysObjectID == "" {
 		return nil, errors.New("no system information")
 	}
-	walk := func(root string, limit int, fn func(suffix string, v gosnmp.SnmpPDU)) {
+	walkWith := func(cl *gosnmp.GoSNMP, root string, limit int, fn func(suffix string, v gosnmp.SnmpPDU)) {
 		count := 0
-		_ = client.BulkWalk(root, func(v gosnmp.SnmpPDU) error {
+		_ = cl.BulkWalk(root, func(v gosnmp.SnmpPDU) error {
 			if v.Type == gosnmp.NoSuchObject || v.Type == gosnmp.NoSuchInstance || v.Type == gosnmp.EndOfMibView {
 				return nil
 			}
@@ -406,6 +411,9 @@ func pollSNMP(ctx context.Context, ip string, c snmpCredential) (*snmpDevice, er
 			}
 			return nil
 		})
+	}
+	walk := func(root string, limit int, fn func(suffix string, v gosnmp.SnmpPDU)) {
+		walkWith(client, root, limit, fn)
 	}
 	walk(oidIfName, 4096, func(s string, v gosnmp.SnmpPDU) {
 		if i, err := strconv.Atoi(s); err == nil {
@@ -443,41 +451,72 @@ func pollSNMP(ctx context.Context, ip string, c snmpCredential) (*snmpDevice, er
 		d.Model, d.Serial, d.Manufacturer = models[indexes[0]], serials[indexes[0]], makers[indexes[0]]
 	}
 	// Bridge MAC table: bridge port → ifIndex → interface name.
-	bridgeIf := map[string]int{}
-	walk(oidBridgeIfIndex, 4096, func(s string, v gosnmp.SnmpPDU) { bridgeIf[s] = int(gosnmp.ToBigInt(v.Value).Int64()) })
-	portName := func(bridgePort string) string {
-		if bridgePort == "0" {
-			return ""
+	collectFDB := func(cl *gosnmp.GoSNMP) {
+		bridgeIf := map[string]int{}
+		walkWith(cl, oidBridgeIfIndex, 4096, func(s string, v gosnmp.SnmpPDU) { bridgeIf[s] = int(gosnmp.ToBigInt(v.Value).Int64()) })
+		portName := func(bridgePort string) string {
+			if bridgePort == "0" {
+				return ""
+			}
+			if name := d.IfNames[bridgeIf[bridgePort]]; name != "" {
+				return name
+			}
+			return "Bridge port " + bridgePort
 		}
-		if name := d.IfNames[bridgeIf[bridgePort]]; name != "" {
-			return name
-		}
-		return "Bridge port " + bridgePort
-	}
-	learn := func(macSuffix string, v gosnmp.SnmpPDU) {
-		parts := strings.Split(macSuffix, ".")
-		if len(parts) < 6 {
-			return
-		}
-		b := make([]byte, 6)
-		for i, p := range parts[len(parts)-6:] {
-			n, err := strconv.Atoi(p)
-			if err != nil || n > 255 {
+		learn := func(macSuffix string, v gosnmp.SnmpPDU) {
+			parts := strings.Split(macSuffix, ".")
+			if len(parts) < 6 {
 				return
 			}
-			b[i] = byte(n)
+			b := make([]byte, 6)
+			for i, p := range parts[len(parts)-6:] {
+				n, err := strconv.Atoi(p)
+				if err != nil || n > 255 {
+					return
+				}
+				b[i] = byte(n)
+			}
+			name := portName(gosnmp.ToBigInt(v.Value).String())
+			mac := net.HardwareAddr(b).String()
+			if name == "" || d.FDB[mac] != "" {
+				return
+			}
+			d.FDB[mac] = name
+			d.FDBPortCount[name]++
 		}
-		name := portName(gosnmp.ToBigInt(v.Value).String())
-		mac := net.HardwareAddr(b).String()
-		if name == "" || d.FDB[mac] != "" {
-			return
+		walkWith(cl, oidFdbPort, 16384, learn)
+		if len(d.FDB) == 0 {
+			walkWith(cl, oidQFdbPort, 16384, learn)
 		}
-		d.FDB[mac] = name
-		d.FDBPortCount[name]++
 	}
-	walk(oidFdbPort, 16384, learn)
-	if len(d.FDB) == 0 {
-		walk(oidQFdbPort, 16384, learn)
+	collectFDB(client)
+	// Cisco IOS keeps one MAC table per VLAN, read with community@vlan (v2c)
+	// or the vlan-<id> context (v3).
+	if len(d.FDB) == 0 && strings.HasPrefix(strings.TrimPrefix(d.SysObjectID, "."), "1.3.6.1.4.1.9.") {
+		vlans := []string{}
+		walk(oidCiscoVlanState, 256, func(s string, v gosnmp.SnmpPDU) {
+			parts := strings.Split(s, ".")
+			vlan := parts[len(parts)-1]
+			if n, err := strconv.Atoi(vlan); err == nil && (n < 1002 || n > 1005) && gosnmp.ToBigInt(v.Value).Int64() == 1 && len(vlans) < 64 {
+				vlans = append(vlans, vlan)
+			}
+		})
+		for _, vlan := range vlans {
+			if ctx.Err() != nil {
+				break
+			}
+			cl := &gosnmp.GoSNMP{Target: ip, Port: uint16(c.Port), Transport: "udp", Context: ctx, Timeout: 1500 * time.Millisecond, Retries: 1, MaxOids: 8, MaxRepetitions: 25, Version: client.Version, SecurityModel: client.SecurityModel, MsgFlags: client.MsgFlags, SecurityParameters: client.SecurityParameters}
+			if c.Version == "v3" {
+				cl.ContextName = "vlan-" + vlan
+			} else {
+				cl.Community = c.Community + "@" + vlan
+			}
+			if cl.Connect() != nil {
+				continue
+			}
+			collectFDB(cl)
+			cl.Conn.Close()
+		}
 	}
 	// LLDP neighbors, indexed by timeMark.localPortNum.remIndex.
 	localPorts := map[string]string{}
@@ -533,8 +572,51 @@ func pollSNMP(ctx context.Context, ip string, c snmpCredential) (*snmpDevice, er
 			}
 		}
 	})
+	// CDP (Cisco) neighbors, indexed by ifIndex.deviceIndex.
+	cdp := map[string]*lldpEntry{}
+	cdpEntry := func(s string) *lldpEntry {
+		parts := strings.Split(s, ".")
+		if len(parts) != 2 {
+			return nil
+		}
+		if cdp[s] == nil {
+			if len(cdp) >= 256 {
+				return nil
+			}
+			local := "Port " + parts[0]
+			if n, err := strconv.Atoi(parts[0]); err == nil && d.IfNames[n] != "" {
+				local = d.IfNames[n]
+			}
+			cdp[s] = &lldpEntry{LocalPort: local}
+		}
+		return cdp[s]
+	}
+	walk(oidCdpDeviceID, 256, func(s string, v gosnmp.SnmpPDU) {
+		if e := cdpEntry(s); e != nil {
+			e.RemoteName = snmpClip(snmpString(v), 180)
+		}
+	})
+	walk(oidCdpDevicePort, 256, func(s string, v gosnmp.SnmpPDU) {
+		if e := cdpEntry(s); e != nil {
+			e.RemotePort = snmpClip(snmpString(v), 100)
+		}
+	})
+	walk(oidCdpAddress, 256, func(s string, v gosnmp.SnmpPDU) {
+		if b, ok := v.Value.([]byte); ok && len(b) == 4 {
+			if e := cdpEntry(s); e != nil {
+				e.RemoteIP = net.IP(b).String()
+			}
+		}
+	})
+	seenNeighbor := map[string]bool{}
 	for _, e := range neighbors {
 		d.LLDP = append(d.LLDP, *e)
+		seenNeighbor[e.LocalPort] = true
+	}
+	for _, e := range cdp {
+		if !seenNeighbor[e.LocalPort] && (e.RemoteName != "" || e.RemoteIP != "") {
+			d.LLDP = append(d.LLDP, *e)
+		}
 	}
 	sort.Slice(d.LLDP, func(i, j int) bool { return d.LLDP[i].LocalPort < d.LLDP[j].LocalPort })
 	return d, nil
@@ -730,7 +812,19 @@ func (a *App) applySNMPResults(org string, actor M, results map[string]*snmpDevi
 	}
 	for owner, s := range best {
 		d := data[owner]
+		// A hand-set link always wins, and a Wi-Fi client seen recently by its
+		// access point stays there (the switch only sees the AP's port).
+		if S(d, "uplinkSource") == "Manual" {
+			continue
+		}
+		if seen, err := time.Parse(time.RFC3339Nano, S(d, "uplinkSeen")); err == nil && S(d, "uplinkKind") == "wireless" && time.Since(seen) < 24*time.Hour {
+			continue
+		}
 		d["uplinkAssetId"], d["uplinkPort"], d["uplinkSource"] = s.switchID, s.port, "Switch MAC table"
+		d["uplinkKind"], d["uplinkSeen"] = "wired", observed
+		for _, k := range []string{"uplinkBand", "uplinkSSID", "uplinkSignal"} {
+			delete(d, k)
+		}
 		uplinks++
 	}
 	updated := 0

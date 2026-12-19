@@ -1,0 +1,22 @@
+# Store text with LF; Windows-only scripts keep CRLF
+* text=auto eol=lf
+*.ps1 text eol=crlf
+*.psm1 text eol=crlf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Binary
+*.docx binary
+*.xlsx binary
+*.pdf binary
+*.png binary
+*.jpg binary
+*.ico binary
+*.zip binary
+
+# Gitea language bar: count only real code
+docs/** linguist-documentation
+*.md linguist-documentation
+**/testdata/** linguist-vendored
+package-lock.json linguist-generated
+scripts/*.sh text eol=lf

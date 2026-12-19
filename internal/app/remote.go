@@ -104,6 +104,9 @@ func (a *App) remoteRoute(req *http.Request, u, b M) result {
 	if rest == "snmp-sweep" {
 		return a.snmpRoute(req, u, b, rest)
 	}
+	if rest == "client-sweep" {
+		return a.clientRoute(req, u, b)
+	}
 	switch {
 	case rest == "credentials" && req.Method == "GET":
 		rows := []M{}
@@ -128,6 +131,26 @@ func (a *App) remoteRoute(req *http.Request, u, b M) result {
 		}
 		if a.get("SELECT id FROM records WHERE id=? AND type='organizations' AND deleted IS NULL", org) == nil {
 			fail(400, "Select an organization")
+		}
+		if S(b, "kind") == "wifi" || previous != nil && S(decode(S(previous, "config")), "kind") == "wifi" {
+			config, secret := validateClientCredential(b)
+			if err := a.remoteTargetAllowed(org, S(config, "host")); err != nil {
+				fail(400, err.Error())
+			}
+			sealed := ""
+			if len(secret) > 0 {
+				sealed = a.seal(secret)
+			} else if previous != nil {
+				old := decode(S(previous, "config"))
+				if S(old, "kind") != "wifi" || S(old, "url") != S(config, "url") || S(old, "username") != S(config, "username") || S(old, "vendor") != S(config, "vendor") {
+					fail(400, "Re-enter the password when changing the device address, type or user name")
+				}
+				sealed = S(previous, "sealed")
+			}
+			if sealed == "" {
+				fail(400, "Enter the admin password")
+			}
+			return a.saveRemoteCredential(u, previous, cid, org, config, sealed)
 		}
 		if S(b, "kind") == "snmp" || previous != nil && S(decode(S(previous, "config")), "kind") == "snmp" {
 			config, secret := validateSNMPCredential(b)
@@ -197,6 +220,9 @@ func (a *App) remoteRoute(req *http.Request, u, b M) result {
 		}
 		if S(decode(S(credential, "config")), "kind") == "snmp" {
 			fail(400, "SNMP credentials are used by the automatic network sweep. Use Run SNMP sweep instead")
+		}
+		if S(decode(S(credential, "config")), "kind") == "wifi" {
+			fail(400, "Router and Wi-Fi controller credentials are read automatically. Use Read connected devices now instead")
 		}
 		ids := strArray(b["assetIds"])
 		if len(ids) == 0 || len(ids) > maxRemoteBatch {

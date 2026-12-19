@@ -1,0 +1,55 @@
+# KB check: a pull request that changes source code must also change docs/
+# (KB, WI, ADR, STATUS.md or the threat model). See docs/README.md.
+#
+# Escape hatch for changes that need no doc update (dependency bump, typo):
+# add the label "kb-not-needed" to the PR.
+name: kb
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+jobs:
+  kb-check:
+    name: Docs updated with code
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Source changed without docs?
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          API: ${{ github.api_url }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+        run: |
+          set -euo pipefail
+          if printf '%s' "$LABELS" | grep -q '"kb-not-needed"'; then
+            echo "Label kb-not-needed present, skipping."; exit 0
+          fi
+          command -v jq >/dev/null || { apt-get update -qq && apt-get install -y -qq jq >/dev/null; }
+          umask 077
+          hdr="$(mktemp)"; files="$(mktemp)"; trap 'rm -f "$hdr" "$files"' EXIT
+          printf 'Authorization: token %s\n' "$TOKEN" > "$hdr"
+          page=1
+          while [ "$page" -le 40 ]; do
+            out="$(curl -fsS -H @"$hdr" "${API}/repos/${REPO}/pulls/${PR}/files?limit=50&page=${page}")"
+            [ "$(jq length <<<"$out")" -eq 0 ] && break
+            jq -r '.[].filename' <<<"$out" >> "$files"
+            page=$((page + 1))
+          done
+
+          src="$(grep -E '\.(go|ts|tsx|js|jsx|mjs|java|sql|proto)$|(^|/)Dockerfile$|(^|/)go\.mod$' "$files" \
+                 | grep -vE '(^|/)docs/|_test\.go$|\.test\.(ts|tsx|js)$|^\.gitea/|^tools/' || true)"
+          docs="$(grep -E '^docs/' "$files" || true)"
+
+          if [ -n "$src" ] && [ -z "$docs" ]; then
+            echo "::error::Source files changed but nothing under docs/ was updated."
+            echo "Changed source files:"; printf '  %s\n' $src
+            echo "Update docs/ (KB, WI, STATUS.md; run /kb in Claude Code) or add the label kb-not-needed."
+            exit 1
+          fi
+          echo "KB check passed."
